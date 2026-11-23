@@ -26,11 +26,12 @@ import requests
 
 # ============================== CONFIG ==============================
 OUTPUT_CSV_PATH = r"C:\Users\suraj\OneDrive\Desktop\dependents.csv"    # Path to the output CSV file
-WORKSPACE_ID = "392249000004030742"   # Zoho Analytics workspace ID
+# WORKSPACE_ID = "392249000004030742"   # Zoho Analytics workspace ID
+WORKSPACE_ID = "392249000004264536" # leadership Workspace
 VIEW_TYPE_FILTER = "Table"             # Only fetch dependents for views of this type
 DELAY_SECONDS = 0.5                    # Delay between API calls
 
-ZOHO_OAUTH_TOKEN = "1000.822a1acbb0df184df26196b0197321b1.269d35bd7d75dd8252a1ef82f02562e0"  # <-- put your token here
+ZOHO_OAUTH_TOKEN = "1000.02eed949debef325cf9c1d9fc4756137.4c0ec547e58f1ad055285241dec6d717"  # <-- put your token here
 ZOHO_ORG_ID = "60034261789"                                  # <-- put your org ID here
 # =====================================================================
 
