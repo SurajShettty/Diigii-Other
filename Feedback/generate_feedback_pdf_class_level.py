@@ -62,7 +62,7 @@ def safe_convert(input_path, output_path):
         except Exception as e2:
             print("Both conversions failed:", e2)
 
-DB_NAME = "collpoll_micms"
+DB_NAME = "collpoll_bitslaw"
 # output folder for this run: "<schema suffix>_<session id>" (set in __main__)
 RUN_FOLDER = None
 
@@ -73,6 +73,10 @@ def run_root():
 
 
 def folder_check(folder_name):
+    # strip characters Windows forbids in folder names (e.g. ':' in term names
+    # like "SEM_1-ET FLEX: 2024-25"), plus trailing dots/spaces
+    folder_name = re.sub(r'[<>:"/\\|?*]', '-', str(folder_name))
+    folder_name = re.sub(r'\s*-\s*-\s*', '-', folder_name).rstrip(' .')
     folder_path = run_root() / folder_name
     if not os.path.exists(folder_path):
     # If it doesn't exist, create the folder
@@ -86,9 +90,9 @@ def folder_check(folder_name):
 
 def fetch_data(query):
     mydb = mysql.connector.connect(
-        host="collpolldb9-read.c5sc77nejhmr.ap-south-1.rds.amazonaws.com",
+        host="collpolldb19-read.c5sc77nejhmr.ap-south-1.rds.amazonaws.com",
         user="suraj_shetty",
-        passwd="3qIGaWCdlh",
+        passwd="LW3J0MU3mZ",
         database=DB_NAME
     )
 
