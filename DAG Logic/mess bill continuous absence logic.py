@@ -11,8 +11,8 @@ qualifying block in the month).
 import pandas as pd
 
 # ----------------------- CONFIG -----------------------
-INPUT_FILE = r"C:\Users\suraj\Downloads\hostel_attendance_datewise_report.xlsx"
-OUTPUT_FILE = r"C:\Users\suraj\OneDrive\Desktop\mess_bill_report.xlsx"
+INPUT_FILE = r"C:\Users\suraj\OneDrive\Desktop\hostel_attendance_datewise_report.csv"
+OUTPUT_FILE = r"C:\Users\suraj\OneDrive\Desktop\srec_mess_bill_report_nov.xlsx"
 
 MIN_CONTINUOUS_DAYS = 5          # reduction only applies when a run is MORE than this
 ONLY_CONSIDER_LONGEST_BLOCK = True
@@ -62,7 +62,10 @@ def get_continuous_blocks(dates):
 
 
 def main():
-    df = pd.read_excel(INPUT_FILE)
+    if INPUT_FILE.lower().endswith(".csv"):
+        df = pd.read_csv(INPUT_FILE)
+    else:
+        df = pd.read_excel(INPUT_FILE)
 
     ukid_col = find_column(df, UKID_CANDIDATES)
     date_col = find_column(df, DATE_CANDIDATES)
