@@ -12,23 +12,6 @@ The CSV must contain these columns (export of the query below):
 
 Reference query (replace the IN (...) values with your schedule/term ids):
 
-    SELECT
-        tc.id AS term_course_id,
-        tc.term_id,
-        t.name AS term_name,
-        ua.registration_id,
-        eaas.answer_sheet_number,
-        co.course_code,
-        co.course_name
-    FROM ems_assessment ea
-    INNER JOIN term_course tc ON tc.id = ea.term_course_id
-    INNER JOIN course co ON tc.course_id = co.course_id
-    INNER JOIN term t ON t.id = tc.term_id
-    INNER JOIN ems_assessment_question_paper eaqp ON ea.id = eaqp.assessment_id
-    INNER JOIN ems_assessment_answer_sheet eaas ON eaas.question_paper_id = eaqp.id
-    INNER JOIN user_attributes ua ON ua.ukid = eaas.examinee_ukid
-    WHERE ea.assessment_schedule_id IN (49)
-      AND tc.term_id IN (6);
 
 SELECT
   *
@@ -41,16 +24,14 @@ SELECT
     t.name AS term_name,
     ua.registration_id,
     eaas.answer_sheet_number,
-    co.course_code,
-    co.course_name
+    cv.course_code,
+    cv.course_name
 
 FROM ems_assessment ea
 
 INNER JOIN term_course tc
     ON tc.id = ea.term_course_id
-
-INNER JOIN course co
-    ON tc.course_id = co.course_id
+    inner join course_version cv on cv.id = tc.course_version_id
 
 INNER JOIN term t
     ON t.id = tc.term_id
@@ -86,7 +67,7 @@ import pandas as pd
 
 
 # Input CSV path - update this before running.
-INPUT_CSV_PATH = Path.home() / "Downloads" / "sqllab_untitled_query_1_20261208T061101.csv"
+INPUT_CSV_PATH = Path.home() / "Downloads" / "sqllab_untitled_query_1_20261208T113050.csv"
 DEFAULT_OUTPUT_DIR = Path.home() / "Downloads" / "KAHE Answer Sheets"
 
 REQUIRED_COLS = [
