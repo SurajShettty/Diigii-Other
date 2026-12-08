@@ -1,47 +1,103 @@
 """
-Generate course-wise answer sheet reports from assessment data.
+Generate course-wise answer sheet reports from a CSV export.
 
 Usage:
   python course_wise_answer_sheet_report.py
 
-The script prompts for assessment_schedule_id(s) and term id(s) at runtime
-(comma-separated when you need more than one).
+Set INPUT_CSV_PATH below to your CSV file before running.
 
-Edit the DB_* placeholders below with your database credentials before running.
+The CSV must contain these columns (export of the query below):
+  term_course_id, term_id, term_name, registration_id,
+  answer_sheet_number, course_code, course_name
+
+Reference query (replace the IN (...) values with your schedule/term ids):
+
+    SELECT
+        tc.id AS term_course_id,
+        tc.term_id,
+        t.name AS term_name,
+        ua.registration_id,
+        eaas.answer_sheet_number,
+        co.course_code,
+        co.course_name
+    FROM ems_assessment ea
+    INNER JOIN term_course tc ON tc.id = ea.term_course_id
+    INNER JOIN course co ON tc.course_id = co.course_id
+    INNER JOIN term t ON t.id = tc.term_id
+    INNER JOIN ems_assessment_question_paper eaqp ON ea.id = eaqp.assessment_id
+    INNER JOIN ems_assessment_answer_sheet eaas ON eaas.question_paper_id = eaqp.id
+    INNER JOIN user_attributes ua ON ua.ukid = eaas.examinee_ukid
+    WHERE ea.assessment_schedule_id IN (49)
+      AND tc.term_id IN (6);
+
+SELECT
+  *
+FROM (
+  /* SHARDINGSPHERE_HINT: DATA_SOURCE_NAME=ds_{{ url_param('schema', 'dummy_tenant') }} */
+
+SELECT
+    tc.id AS term_course_id,
+    tc.term_id,
+    t.name AS term_name,
+    ua.registration_id,
+    eaas.answer_sheet_number,
+    co.course_code,
+    co.course_name
+
+FROM ems_assessment ea
+
+INNER JOIN term_course tc
+    ON tc.id = ea.term_course_id
+
+INNER JOIN course co
+    ON tc.course_id = co.course_id
+
+INNER JOIN term t
+    ON t.id = tc.term_id
+
+INNER JOIN ems_assessment_question_paper eaqp
+    ON ea.id = eaqp.assessment_id
+
+INNER JOIN ems_assessment_answer_sheet eaas
+    ON eaas.question_paper_id = eaqp.id
+
+INNER JOIN user_attributes ua
+    ON ua.ukid = eaas.examinee_ukid
+
+WHERE ea.assessment_schedule_id IN (4)
+  AND tc.term_id IN (6)
+
+ORDER BY
+    tc.id,
+    ua.registration_id
+
+) AS t
+
+http://dashboard.digii.internal/sqllab/?schema=university
+
 """
 
 from __future__ import annotations
 
 import re
-import time
 from pathlib import Path
 
 import pandas as pd
-import pymysql
 
 
-# Database placeholders - update these before running.
-DB_HOST = "collpolldb11-read.c5sc77nejhmr.ap-south-1.rds.amazonaws.com"
-DB_USER = "suraj_shetty"
-DB_PASSWORD = "pTXr8yJmOR"
-DB_NAME = "collpoll_kahe"
-DB_PORT = 3306
+# Input CSV path - update this before running.
+INPUT_CSV_PATH = Path.home() / "Downloads" / "sqllab_untitled_query_1_20261208T061101.csv"
 DEFAULT_OUTPUT_DIR = Path.home() / "Downloads" / "KAHE Answer Sheets"
 
-
-def _parse_comma_separated_ints(raw: str, label: str) -> list[int]:
-    parts = [p.strip() for p in raw.split(",") if p.strip()]
-    if not parts:
-        raise ValueError(f"Please provide at least one {label}.")
-    return [int(p) for p in parts]
-
-
-def parse_assessment_schedule_ids(raw: str) -> list[int]:
-    return _parse_comma_separated_ints(raw, "assessment_schedule_id")
-
-
-def parse_term_ids(raw: str) -> list[int]:
-    return _parse_comma_separated_ints(raw, "term id")
+REQUIRED_COLS = [
+    "term_course_id",
+    "term_id",
+    "term_name",
+    "registration_id",
+    "answer_sheet_number",
+    "course_code",
+    "course_name",
+]
 
 
 def sanitize_filename(value: str) -> str:
@@ -51,71 +107,20 @@ def sanitize_filename(value: str) -> str:
     return safe or "course"
 
 
-def prompt_assessment_schedule_ids() -> list[int]:
-    while True:
-        raw = input(
-            "Enter assessment_schedule_id(s), comma-separated if multiple "
-            "(e.g. 49 or 48,49): "
-        ).strip()
-        try:
-            return parse_assessment_schedule_ids(raw)
-        except ValueError as exc:
-            print(exc)
+def read_report_data(csv_path: Path) -> pd.DataFrame:
+    # Read everything as text so registration IDs / answer sheet numbers keep
+    # leading zeros and are not turned into floats.
+    df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=False)
+    df.columns = [c.strip().lower() for c in df.columns]
+    df = df.replace("", pd.NA)
 
-
-def prompt_term_ids() -> list[int]:
-    while True:
-        raw = input(
-            "Enter term id(s), comma-separated if multiple (e.g. 6 or 6,7,8): "
-        ).strip()
-        try:
-            return parse_term_ids(raw)
-        except ValueError as exc:
-            print(exc)
-
-
-def build_query(assessment_schedule_ids_count: int, term_ids_count: int) -> str:
-    schedule_ph = ",".join(["%s"] * assessment_schedule_ids_count)
-    term_ph = ",".join(["%s"] * term_ids_count)
-    return f"""
-        SELECT
-            tc.id AS term_course_id,
-            tc.term_id,
-            t.name AS term_name,
-            ua.registration_id,
-            eaas.answer_sheet_number,
-            co.course_code,
-            co.course_name
-        FROM ems_assessment ea
-        INNER JOIN term_course tc
-            ON tc.id = ea.term_course_id
-        INNER JOIN course co
-            ON tc.course_id = co.course_id
-        INNER JOIN term t
-            ON t.id = tc.term_id
-        INNER JOIN ems_assessment_question_paper eaqp
-            ON ea.id = eaqp.assessment_id
-        INNER JOIN ems_assessment_answer_sheet eaas
-            ON eaas.question_paper_id = eaqp.id
-        INNER JOIN user_attributes ua
-            ON ua.ukid = eaas.examinee_ukid
-        WHERE ea.assessment_schedule_id IN ({schedule_ph})
-          AND tc.term_id IN ({term_ph}) 
-    """
-
-
-def fetch_report_data(
-    connection: pymysql.connections.Connection,
-    assessment_schedule_ids: list[int],
-    term_ids: list[int],
-) -> pd.DataFrame:
-    sql = build_query(len(assessment_schedule_ids), len(term_ids))
-    params = [*assessment_schedule_ids, *term_ids]
-    with connection.cursor() as cursor:
-        cursor.execute(sql, params)
-        time.sleep(5)
-        rows = cursor.fetchall()
-    return pd.DataFrame(rows)
+    missing = [c for c in REQUIRED_COLS if c not in df.columns]
+    if missing:
+        raise ValueError(
+            f"CSV is missing required column(s): {', '.join(missing)}. "
+            f"Found: {', '.join(df.columns)}"
+        )
+    return df
 
 
 def write_course_files(df: pd.DataFrame, output_dir: Path) -> list[Path]:
@@ -123,20 +128,6 @@ def write_course_files(df: pd.DataFrame, output_dir: Path) -> list[Path]:
         return []
 
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    required_cols = [
-        "term_course_id",
-        "term_id",
-        "term_name",
-        "registration_id",
-        "answer_sheet_number",
-        "course_code",
-        "course_name",
-    ]
-    for col in required_cols:
-        if col not in df.columns:
-            df[col] = pd.NA
-
     written_files: list[Path] = []
 
     # One file per term_course (tc.id). Grouping only by course_name/course_code merges
@@ -145,10 +136,7 @@ def write_course_files(df: pd.DataFrame, output_dir: Path) -> list[Path]:
         course_code = group_df["course_code"].iloc[0]
         base = sanitize_filename(course_code if pd.notna(course_code) else "course")
         # term_course_id keeps filenames unique when the same course title appears twice.
-        if pd.isna(term_course_id):
-            tcid_str = "unknown"
-        else:
-            tcid_str = str(int(float(term_course_id)))
+        tcid_str = "unknown" if pd.isna(term_course_id) else sanitize_filename(term_course_id)
         file_name = f"{base}_{tcid_str}.xlsx"
 
         out_path = output_dir / file_name
@@ -161,39 +149,21 @@ def write_course_files(df: pd.DataFrame, output_dir: Path) -> list[Path]:
 
 
 def main() -> None:
-    assessment_schedule_ids = prompt_assessment_schedule_ids()
-    term_ids = prompt_term_ids()
+    csv_path = INPUT_CSV_PATH
+    if not csv_path.is_file():
+        print(f"Input CSV not found: {csv_path}")
+        return
     output_dir = DEFAULT_OUTPUT_DIR
 
-    connection = pymysql.connect(
-        host=DB_HOST,
-        user=DB_USER,
-        password=DB_PASSWORD,
-        database=DB_NAME,
-        port=DB_PORT,
-        charset="utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor,
-    )
-
-    try:
-        df = fetch_report_data(
-            connection=connection,
-            assessment_schedule_ids=assessment_schedule_ids,
-            term_ids=term_ids,
-        )
-    finally:
-        connection.close()
+    df = read_report_data(csv_path)
 
     files = write_course_files(df, output_dir)
     if not files:
-        print("No rows found for provided filters. No files generated.")
+        print("No rows found in the CSV. No files generated.")
         return
 
     print(f"Generated {len(files)} file(s) in: {output_dir}")
-    print(
-        "(Each file is one term_course_id with at least one answer sheet for the "
-        "selected assessment schedule(s); courses with no matching rows are omitted.)"
-    )
+    print("(Each file is one term_course_id from the CSV.)")
     for file_path in files:
         print(f" - {file_path}")
 

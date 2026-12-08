@@ -17,7 +17,7 @@ from io import BytesIO
 # =========================================================
 INPUT_FOLDER = r"C:\Users\suraj\OneDrive\Desktop\KAHE Answer Sheets"
 
-OUTPUT_FOLDER = r"C:\Users\suraj\OneDrive\Desktop\KCE_2025 MCA S3_OUTPUT_PDFS"
+OUTPUT_FOLDER = r"C:\Users\suraj\OneDrive\Desktop\KIT_B.E ODD SEMESTER (2026-2027)_OUTPUT_PDFS"
 
 # Create output folder if not exists
 os.makedirs(OUTPUT_FOLDER, exist_ok=True)
