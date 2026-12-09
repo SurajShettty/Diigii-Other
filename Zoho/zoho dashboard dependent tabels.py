@@ -30,8 +30,10 @@ OUTPUT_CSV_PATH = r"C:\Users\suraj\OneDrive\Desktop\dependents.csv"    # Path to
 WORKSPACE_ID = "392249000004264536" # leadership Workspace
 VIEW_TYPE_FILTER = "Table"             # Only fetch dependents for views of this type
 DELAY_SECONDS = 0.5                    # Delay between API calls
+# Comma-separated dependent view (dashboard) names to keep. Leave "" to keep all.
+DEPENDENT_VIEW_NAMES = ""              # e.g. "Leadership Dashboard, Admissions Overview"
 
-ZOHO_OAUTH_TOKEN = "1000.02eed949debef325cf9c1d9fc4756137.4c0ec547e58f1ad055285241dec6d717"  # <-- put your token here
+ZOHO_OAUTH_TOKEN = "1000.6b169784f19bc30fe591b9821b940a6d.014cae28d5fe8fd3445456949827ea59"  # <-- put your token here
 ZOHO_ORG_ID = "60034261789"                                  # <-- put your org ID here
 # =====================================================================
 
@@ -116,7 +118,12 @@ def fetch_dependents(view_id: str, workspace_id: str, token: str, org_id: str) -
         }
 
 
-def flatten_dependents(view_id: str, view_name: str, result: dict) -> list:
+def parse_name_filter(names: str) -> set:
+    """Turn a comma-separated string into a set of lowercase, trimmed names."""
+    return {n.strip().lower() for n in names.split(",") if n.strip()}
+
+
+def flatten_dependents(view_id: str, view_name: str, result: dict, name_filter: set = None) -> list:
     """
     Turn one API result into one or more flat CSV rows.
     Zoho's dependents payload structure can vary; this handles the common
@@ -159,13 +166,16 @@ def flatten_dependents(view_id: str, view_name: str, result: dict) -> list:
                 dep_type = dep.get("viewType", dep.get("type", ""))
                 if str(dep_type).strip().lower() != "dashboard":
                     continue
+                dep_name = dep.get("viewName", dep.get("name", ""))
+                if name_filter and str(dep_name).strip().lower() not in name_filter:
+                    continue
                 rows.append({
                     "viewID": view_id,
                     "viewName": view_name,
                     "status": "ok",
                     "error": "",
                     "dependent_view_id": dep.get("viewId", dep.get("id", "")),
-                    "dependent_view_name": dep.get("viewName", dep.get("name", "")),
+                    "dependent_view_name": dep_name,
                     "dependent_view_type": dep_type,
                     "raw_response": "",
                 })
@@ -197,11 +207,15 @@ def main():
     view_data = load_view_data(WORKSPACE_ID, token, org_id, VIEW_TYPE_FILTER)
     print(f"Found {len(view_data)} view(s) of type '{VIEW_TYPE_FILTER}'.")
 
+    name_filter = parse_name_filter(DEPENDENT_VIEW_NAMES)
+    if name_filter:
+        print(f"Keeping only dependents named: {', '.join(sorted(name_filter))}")
+
     all_rows = []
     for i, (view_id, view_name) in enumerate(view_data, start=1):
         print(f"[{i}/{len(view_data)}] Fetching dependents for view {view_id} ({view_name}) ...")
         result = fetch_dependents(view_id, WORKSPACE_ID, token, org_id)
-        rows = flatten_dependents(view_id, view_name, result)
+        rows = flatten_dependents(view_id, view_name, result, name_filter)
         all_rows.extend(rows)
         time.sleep(DELAY_SECONDS)
 
