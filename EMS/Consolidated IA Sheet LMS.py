@@ -36,10 +36,10 @@ from reportlab.platypus import (
 # ------------------------------------------------------------------
 # CONFIG - edit these
 # ------------------------------------------------------------------
-INPUT_CSV = r"C:\Users\suraj\Downloads\sqllab_untitled_query_1_20261219T134958.csv"
+INPUT_CSV = r"C:\Users\suraj\Downloads\sqllab_untitled_query_1_20261221T042017.csv"
 OUTPUT_FOLDER = r"C:\Users\suraj\Downloads\Consolidated IA Sheets"
 
-DEFAULT_COLLEGE = "BALLARI INSTITUTE OF TECHNOLOGY & MANAGEMENT,"
+DEFAULT_COLLEGE = "Kishkinda University, Siruguppa Road, near Sindhigeri, off 28 Kms, Hagalur, Karnataka 583120"
 REPORT_TITLE = "Final IA marks"
 
 # Fixed course column order (optional). Leave empty to keep the CSV order.
@@ -160,6 +160,12 @@ def build_pdf(wide, courses, cols, header, out_path):
     s_title = ParagraphStyle("t", fontName=FONT_B, fontSize=10, alignment=1, leading=14)
     s_info = ParagraphStyle("i", fontName=FONT, fontSize=10, leading=18)
     s_foot = ParagraphStyle("f", fontName=FONT, fontSize=9, leading=16)
+    s_college = ParagraphStyle("cn", fontName=FONT_B, fontSize=13, alignment=1, leading=17)
+    s_addr = ParagraphStyle("ca", fontName=FONT, fontSize=8, alignment=1, leading=11)
+
+    # College name on the first line, address (text after the first comma) below it
+    college_name, _, college_addr = str(header["college"]).partition(",")
+    college_name, college_addr = college_name.strip(), college_addr.strip()
 
     # ---------- column widths (shrink font until all courses fit) ----------
     usable = PAGE[0] - 2 * MARGIN_X
@@ -225,7 +231,9 @@ def build_pdf(wide, courses, cols, header, out_path):
     # ---------- page header (first page only) ----------
     story = [
         Spacer(1, 6 * mm),
-        Paragraph(header["college"], s_title),
+        Paragraph(escape(college_name), s_college),
+        *([Paragraph(escape(college_addr), s_addr)] if college_addr else []),
+        Spacer(1, 1.5 * mm),
         Paragraph(REPORT_TITLE, s_title),
         Spacer(1, 3 * mm),
         Paragraph(f"<b>Stream:</b> {escape(header['stream'])}", s_info),
