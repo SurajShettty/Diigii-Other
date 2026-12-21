@@ -36,7 +36,7 @@ from reportlab.platypus import (
 # ------------------------------------------------------------------
 # CONFIG - edit these
 # ------------------------------------------------------------------
-INPUT_CSV = r"C:\Users\suraj\Downloads\sqllab_untitled_query_1_20261221T042017.csv"
+INPUT_CSV = r"C:\Users\suraj\Downloads\sqllab_untitled_query_2_20261221T125129.csv"
 OUTPUT_FOLDER = r"C:\Users\suraj\Downloads\Consolidated IA Sheets"
 
 DEFAULT_COLLEGE = "Kishkinda University, Siruguppa Road, near Sindhigeri, off 28 Kms, Hagalur, Karnataka 583120"
@@ -58,6 +58,7 @@ ALIASES = {
     "semester": ["semester", "sem", "term"],
     "section": ["section", "sec"],
     "college": ["college", "institute", "institution", "collegename"],
+    "maxmarks": ["maxmarks", "maximummarks", "maxmark", "outof"],
 }
 SKIP_COLS = {"slno", "sno", "serialno", "signatureofstudent", "signature"}
 GROUP_KEYS = ["stream", "department", "semester", "section"]
@@ -93,10 +94,13 @@ def fmt_mark(v):
     if s == "" or s.lower() in ("nan", "none", "null"):
         return "-"
     try:
-        f = float(s)
-        return str(int(f)) if f.is_integer() else f"{f:g}"
+        float(s)
     except ValueError:
         return s  # e.g. "AB"
+    # Keep the exact value from the CSV; only drop trailing zeros (12.50 -> 12.5, 7.0 -> 7)
+    if "." in s and "e" not in s.lower():
+        s = s.rstrip("0").rstrip(".")
+    return s
 
 
 def to_wide(df, cols):
@@ -104,6 +108,7 @@ def to_wide(df, cols):
     usn_c, name_c = cols["usn"], cols["name"]
     group_cols = [cols[k] for k in GROUP_KEYS + ["college"] if k in cols]
     id_cols = [usn_c, name_c] + group_cols
+    max_marks = {}
 
     if "course" in cols and "marks" in cols:  # LONG format
         df = df.copy()
@@ -111,6 +116,12 @@ def to_wide(df, cols):
         course_c, marks_c = cols["course"], cols["marks"]
         df[course_c] = df[course_c].astype(str).str.strip()
         courses = list(dict.fromkeys(df[course_c]))
+        if "maxmarks" in cols:  # {(group key...): {course: max}} - first non-blank per section
+            gk = [cols[k] for k in GROUP_KEYS if k in cols]
+            for _, r in df.iterrows():
+                v = fmt_mark(r[cols["maxmarks"]])
+                if v != "-":
+                    max_marks.setdefault(tuple(r[c] for c in gk), {}).setdefault(r[course_c], v)
         students = df.groupby(id_cols, sort=False, dropna=False)["_order"].min().reset_index()
         group_by = [usn_c] + [cols[k] for k in GROUP_KEYS if k in cols]
         piv = (df.drop_duplicates(group_by + [course_c])
@@ -123,13 +134,14 @@ def to_wide(df, cols):
         wide = wide.drop(columns="_order")
     else:  # WIDE format
         courses = [c for c in df.columns
-                   if c not in id_cols and norm(c) not in SKIP_COLS]
+                   if c not in id_cols and norm(c) not in SKIP_COLS
+                   and c != cols.get("maxmarks")]
         wide = df[id_cols + courses].copy()
 
     if COURSE_ORDER:
         courses = [c for c in COURSE_ORDER if c in courses] + \
                   [c for c in courses if c not in COURSE_ORDER]
-    return wide, courses
+    return wide, courses, max_marks
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -154,7 +166,8 @@ class NumberedCanvas(canvas.Canvas):
         super().save()
 
 
-def build_pdf(wide, courses, cols, header, out_path):
+def build_pdf(wide, courses, cols, header, out_path, max_marks=None):
+    max_marks = max_marks or {}
     usn_c, name_c = cols["usn"], cols["name"]
 
     s_title = ParagraphStyle("t", fontName=FONT_B, fontSize=10, alignment=1, leading=14)
@@ -199,7 +212,8 @@ def build_pdf(wide, courses, cols, header, out_path):
     # ---------- table data ----------
     head = [Paragraph("Sl No", s_head), Paragraph("USN No.", s_head),
             Paragraph("Student Name", ParagraphStyle("hl", parent=s_head, alignment=0))] + \
-           [Paragraph(c, s_head) for c in courses] + \
+           [Paragraph(escape(c) + (f"<br/>({escape(max_marks[c])})" if c in max_marks else ""), s_head)
+            for c in courses] + \
            [Paragraph("Signature of<br/>student", s_head)]
     data = [head]
     for i, (_, r) in enumerate(wide.iterrows(), start=1):
@@ -244,7 +258,7 @@ def build_pdf(wide, courses, cols, header, out_path):
     ]
 
     # ---------- footer block (after table) ----------
-    sig = Table([["Signature of Principal", "Signature of HOD"]],
+    sig = Table([["Signature of Dean", "Signature of Chairperson"]],
                 colWidths=[usable / 2, usable / 2])
     sig.setStyle(TableStyle([
         ("FONT", (0, 0), (-1, -1), FONT, 9),
@@ -282,7 +296,7 @@ def main():
     if missing:
         raise SystemExit(f"CSV is missing required column(s): {missing}. Found: {list(df.columns)}")
 
-    wide, courses = to_wide(df, cols)
+    wide, courses, max_marks = to_wide(df, cols)
     if not courses:
         raise SystemExit("No course/mark columns found in the CSV.")
     os.makedirs(OUTPUT_FOLDER, exist_ok=True)
@@ -316,7 +330,8 @@ def main():
             out_path = os.path.join(folder, fname + ".pdf")
         used_paths.add(out_path)
         os.makedirs(folder, exist_ok=True)
-        build_pdf(g.reset_index(drop=True), g_courses, cols, header, out_path)
+        build_pdf(g.reset_index(drop=True), g_courses, cols, header, out_path,
+                  max_marks.get(key, {}))
         print(f"Created: {out_path}  ({len(g)} students, {len(g_courses)} courses)")
 
 
