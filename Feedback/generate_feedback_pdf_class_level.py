@@ -62,7 +62,7 @@ def safe_convert(input_path, output_path):
         except Exception as e2:
             print("Both conversions failed:", e2)
 
-DB_NAME = "collpoll_bitslaw"
+DB_NAME = "collpoll_micms"
 # output folder for this run: "<schema suffix>_<session id>" (set in __main__)
 RUN_FOLDER = None
 
@@ -90,9 +90,9 @@ def folder_check(folder_name):
 
 def fetch_data(query):
     mydb = mysql.connector.connect(
-        host="collpolldb19-read.c5sc77nejhmr.ap-south-1.rds.amazonaws.com",
+        host="collpolldb9-read.c5sc77nejhmr.ap-south-1.rds.amazonaws.com",
         user="suraj_shetty",
-        passwd="LW3J0MU3mZ",
+        passwd="3qIGaWCdlh",
         database=DB_NAME
     )
 
