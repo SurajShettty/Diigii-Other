@@ -1,6 +1,5 @@
 import pandas as pd
 import numpy as np
-import mysql.connector
 import xlsxwriter
 import gspread as gs
 from datetime import date
@@ -17,10 +16,6 @@ import os
 import shutil
 import sys
 import re
-
-# Make the repo-root helper importable (this script lives one level down).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from db_env import get_db_config
 
 
 def _sanitize_filename(name, replacement=' '):
@@ -97,240 +92,101 @@ def compare_regular_backlog(rows):
 
 
 # ============================================================================
-# DATABASE — the tenant schema is prompted at runtime (see __main__); creds are
-# resolved from db_credentials.json via db_env.get_db_config().
+# INPUT — the report reads two CSVs, exported (e.g. from Superset SQL Lab) from
+# the queries run on the tenant schema:
+#   EXAM_DETAILS_CSV <- tabulation_exam_details.sql
+#                       one row per (student, term course, examination)
+#   USER_DETAILS_CSV <- tabulation_user_details.sql
+#                       one row per student
+# They are joined on exam_details.student_ukid = user_details.ukid.
 # ============================================================================
 
+# Update these paths before each run.
+EXAM_DETAILS_CSV = r"C:\\Users\\suraj\\Downloads\\exam_details_148_gdgu.csv"
+USER_DETAILS_CSV = r"C:\\Users\\suraj\\Downloads\\user_details_gdgu.csv"
+# Reports are written to OUTPUT_PATH\<INSTANCE> TR Reports\<Term>\<Programme>-<Batch>.xlsx
+OUTPUT_PATH = r"C:\\Users\\suraj\\Downloads\\GDGU TR Report Outputs"
 
-def get_db_connection(schema):
-    """Resolve creds for a tenant schema from db_credentials.json and open a MySQL connection."""
-    cfg = get_db_config(schema)
-    print(f'Connecting to DB: {cfg["database"]} @ {cfg["host"]}')
-    return mysql.connector.connect(
-        host=cfg['host'], user=cfg['user'],
-        password=cfg['password'], database=cfg['database']
-    )
+EXAM_COLUMNS = [
+    'student_ukid', 'enrollment_type', 'course_code', 'course_name', 'course_credits',
+    'term_course_id', 'examination_id', 'term_name', 'term_start_year', 'term_sequence',
+    'examination_name', 'total', 'grade', 'grade_point', 'internal_marks', 'external_marks',
+    'internal_moderation_marks', 'external_moderation_marks',
+    'internal_revaluation_marks', 'external_revaluation_marks',
+    'final_exam_moderation_marks', 'is_failed', 'earned_credit', 'unit_point', 'cgpa', 'sgpa',
+]
 
+USER_COLUMNS = [
+    'ukid', 'registration_id', 'application_number', 'year_of_joining', 'programme_name',
+    'department_name', 'father_name', 'mother_name', 'student_name', 'current_semester',
+    'current_year', 'gender',
+]
 
-def _run_df(conn, query):
-    """Execute a SELECT and return the result as a DataFrame."""
-    cur = conn.cursor()
-    cur.execute(query)
-    cols = [d[0] for d in cur.description]
-    rows = cur.fetchall()
-    cur.close()
-    return pd.DataFrame(rows, columns=cols)
-
-
-# Per-subject marks are stored as components; tenants name the component types
-# differently. This maps a component-type name to the External bucket if it looks
-# like an end/external/re-exam component, else Internal. Edit if your Int/Ext
-# split comes out wrong for a tenant.
-def _int_ext_bucket(component_name):
-    name = str(component_name).lower()
-    if 'external' in name or 'end-term' in name or 'end term' in name or name == 're-exam':
-        return 'External'
-    return 'Internal'
+NUMERIC_COLUMNS = [
+    'total', 'grade_point', 'course_credits', 'earned_credit', 'unit_point',
+    'internal_marks', 'external_marks', 'final_exam_moderation_marks',
+    'internal_moderation_marks', 'external_moderation_marks',
+    'internal_revaluation_marks', 'external_revaluation_marks', 'cgpa', 'sgpa',
+    'term_start_year', 'term_sequence',
+]
 
 
-# One row per (student, term_course, examination). {WHERE} is swapped for the
-# regular vs backlog filters. enrollment_type comes straight from the course
-# enrollment record (REGULAR / BACKLOG).
-EXAM_GRADE_QUERY = """
-SELECT
-    eesc.student_ukid,
-    esce.type AS enrollment_type,
-    coalesce(c.course_code, cv.course_code) AS course_code,
-    coalesce(c.course_name, cv.course_name) AS course_name,
-    cv.course_credits AS course_credits,
-    eesc.term_course_id,
-    eesc.examination_id,
-    t.name AS term_name,
-    t.acad_year_start AS term_start_year,
-    t.sequence AS term_sequence,
-    ee.name AS examination_name,
-    eesc.marks AS total,
-    COALESCE(eesc.moderation_grade, eesc.grade) AS grade,
-    COALESCE(eesc.moderation_grade_point, eesc.grade_point) AS grade_point,
-    eesc.internal_marks AS internal_marks,
-    eesc.external_marks AS external_marks,
-    eesc.moderation_marks AS final_exam_moderation_marks,
-    IF((eesc.is_failed + eesc.is_failed_for_re_exam) >= 1, 'fail', 'pass') AS is_failed,
-    IF((eesc.is_failed + eesc.is_failed_for_re_exam) >= 1, 0, cv.course_credits) AS earned_credit,
-    IF((eesc.is_failed + eesc.is_failed_for_re_exam) >= 1, 0,
-       cv.course_credits * COALESCE(eesc.moderation_grade_point, eesc.grade_point)) AS unit_point
-FROM ems_examination_student_course_grade eesc
-JOIN ems_examination ee ON ee.id = eesc.examination_id
-JOIN term t ON t.id = ee.term_id
-JOIN ems_student_programme_enrollment espe
-    ON espe.exam_id = eesc.examination_id AND espe.ukid = eesc.student_ukid
-JOIN ems_student_course_enrollment esce
-    ON esce.student_programme_enrollment_id = espe.id
-   AND esce.term_course_id = eesc.term_course_id
-JOIN term_course tc ON tc.id = eesc.term_course_id
-LEFT JOIN course_version cv ON cv.id = tc.course_version_id
-LEFT JOIN course c ON c.course_id = cv.course_id
--- programme scoping: programme_id lives on the student's profile, so join it in
--- to allow filtering the report to specific programme(s) (see {PROG} in fetch_exam_data).
-LEFT JOIN student_profile sp_prog ON sp_prog.ukid = eesc.student_ukid
-WHERE {WHERE}
-"""
+def _read_csv(csv_path, required, label):
+    """Read a query CSV as text (ids keep leading zeros) and check its columns."""
+    csv_path = str(csv_path).strip().strip('"').strip("'")
+    if not os.path.isfile(csv_path):
+        raise SystemExit(f'{label} CSV not found: {csv_path}')
+    # Superset exports UTF-8; a CSV re-saved in Excel is usually Windows-1252
+    # (e.g. byte 0x96 = en dash), so fall back to that.
+    try:
+        df = pd.read_csv(csv_path, dtype=str, encoding='utf-8-sig')
+    except UnicodeDecodeError:
+        print(f'{label} CSV is not UTF-8; reading it as Windows-1252.')
+        df = pd.read_csv(csv_path, dtype=str, encoding='cp1252')
+    df.columns = [c.strip() for c in df.columns]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise SystemExit(f'{label} CSV is missing required column(s): {missing}\n'
+                         f'Found: {list(df.columns)}')
+    return df
 
 
-def fetch_component_marks(conn, term_course_ids):
-    """Best-effort subject-wise Internal/External marks, moderation and revaluation,
-    aggregated from the component-marks table and split by _int_ext_bucket()."""
-    cols = ['student_ukid', 'term_course_id', 'internal_marks_comp', 'external_marks_comp',
-            'internal_moderation_marks', 'external_moderation_marks',
-            'internal_revaluation_marks', 'external_revaluation_marks']
-    if not term_course_ids:
-        return pd.DataFrame(columns=cols)
-    ids = ','.join(str(int(t)) for t in term_course_ids)
-    q = f"""
-    SELECT eesm.student_ukid, eesm.term_course_id, eect.name AS component_name,
-           SUM(eesm.marks) AS marks,
-           SUM(eesm.moderation_marks) AS moderation_marks,
-           SUM(eesm.revaluation_marks) AS revaluation_marks
-    FROM ems_examination_student_marks eesm
-    JOIN ems_examination_schema_composition eescon ON eescon.id = eesm.exam_schema_composition_id
-    JOIN ems_examination_schema_component eescot ON eescot.id = eescon.schema_component_id
-    JOIN ems_examination_component_type eect ON eect.id = eescot.component_type_id
-    WHERE eesm.term_course_id IN ({ids})
-    GROUP BY eesm.student_ukid, eesm.term_course_id, eect.name
-    """
-    df = _run_df(conn, q)
+def load_exam_details(csv_path):
+    df = _read_csv(csv_path, EXAM_COLUMNS, 'Exam details')
+    df = df.dropna(subset=['student_ukid', 'course_code'])
     if df.empty:
-        return pd.DataFrame(columns=cols)
-    for m in ('marks', 'moderation_marks', 'revaluation_marks'):
-        df[m] = pd.to_numeric(df[m], errors='coerce')
-    df['bucket'] = df['component_name'].apply(_int_ext_bucket)
-    agg = df.groupby(['student_ukid', 'term_course_id', 'bucket']).agg(
-        marks=('marks', 'sum'),
-        moderation=('moderation_marks', 'sum'),
-        reval=('revaluation_marks', 'sum')).reset_index()
-    out = agg.pivot_table(index=['student_ukid', 'term_course_id'], columns='bucket',
-                          values=['marks', 'moderation', 'reval'], aggfunc='sum')
-    out.columns = [f'{bucket.lower()}_{metric}' for metric, bucket in out.columns]
-    out = out.reset_index().rename(columns={
-        'internal_marks': 'internal_marks_comp', 'external_marks': 'external_marks_comp',
-        'internal_moderation': 'internal_moderation_marks',
-        'external_moderation': 'external_moderation_marks',
-        'internal_reval': 'internal_revaluation_marks',
-        'external_reval': 'external_revaluation_marks',
-    })
-    for c in cols:
-        if c not in out.columns:
-            out[c] = np.nan
-    return out[cols]
-
-
-def fetch_cgpa_sgpa(conn, term_ids):
-    """Latest CGPA / SGPA per student across the requested terms' examinations."""
-    ids = ','.join(str(int(t)) for t in term_ids)
-    q = f"""
-    SELECT c.student_ukid, c.exam_id,
-           COALESCE(c.re_exam_cgpa, c.cgpa) AS cgpa,
-           COALESCE(s.re_exam_sgpa, s.sgpa) AS sgpa
-    FROM ems_examination_student_cgpa c
-    LEFT JOIN ems_examination_student_sgpa s
-        ON s.exam_id = c.exam_id AND s.student_ukid = c.student_ukid
-    WHERE c.exam_id IN (SELECT id FROM ems_examination WHERE term_id IN ({ids}))
-    """
-    df = _run_df(conn, q)
-    if df.empty:
-        return pd.DataFrame(columns=['student_ukid', 'cgpa', 'sgpa'])
-    df = df.sort_values('exam_id').groupby('student_ukid').last().reset_index()
-    return df[['student_ukid', 'cgpa', 'sgpa']]
-
-
-def fetch_exam_data(conn, term_ids, programme_ids=None):
-    """Fetch exam records for the requested home term(s).
-
-    Returns REGULAR rows for courses whose home term is one of term_ids, PLUS
-    every BACKLOG attempt by those students (any term the re-exam was conducted
-    in). The downstream merge on (ukid, course_code) keeps only backlogs that
-    belong to a requested-term course and tags them via their own term_name.
-
-    programme_ids: optional list of programme ids to scope the report to. When
-    None/empty the report is generated for all programmes present in the term(s).
-    """
-    ids = ','.join(str(int(t)) for t in term_ids)
-    # Scope the REGULAR pull to the requested programme(s), if any. The BACKLOG
-    # pull is already bounded by the resulting student list, so it needs no
-    # separate programme filter.
-    prog_clause = ''
-    if programme_ids:
-        prog_ids = ','.join(str(int(p)) for p in programme_ids)
-        prog_clause = f" AND sp_prog.programme_id IN ({prog_ids})"
-    reg = _run_df(conn, EXAM_GRADE_QUERY.replace(
-        '{WHERE}', f"tc.term_id IN ({ids}) AND esce.type = 'REGULAR'{prog_clause}"))
-    if reg.empty:
-        return reg
-
-    students = reg['student_ukid'].dropna().astype(int).unique().tolist()
-    stu_list = ','.join(str(s) for s in students)
-    bl = _run_df(conn, EXAM_GRADE_QUERY.replace(
-        '{WHERE}', f"esce.type = 'BACKLOG' AND eesc.student_ukid IN ({stu_list})"))
-
-    exam = pd.concat([reg, bl], ignore_index=True)
-    exam = exam.drop_duplicates(
+        raise SystemExit('The exam details CSV has no rows.')
+    df['student_ukid'] = pd.to_numeric(df['student_ukid'], errors='coerce').astype('Int64')
+    df['enrollment_type'] = df['enrollment_type'].str.strip().str.upper()
+    df['is_failed'] = df['is_failed'].str.strip().str.lower()
+    for col in NUMERIC_COLUMNS:
+        df[col] = pd.to_numeric(df[col], errors='coerce')
+    # columns the report references but that the query doesn't source
+    df['max_internal_marks'] = np.nan
+    df['max_external_marks'] = np.nan
+    return df.drop_duplicates(
         subset=['student_ukid', 'enrollment_type', 'term_course_id', 'examination_id'])
 
-    # subject-wise Internal/External split (marks + moderation + revaluation)
-    comp = fetch_component_marks(conn, exam['term_course_id'].dropna().astype(int).unique().tolist())
-    exam = exam.merge(comp, on=['student_ukid', 'term_course_id'], how='left')
 
-    # per-course internal/external base marks: prefer the grade row, fall back to
-    # the summed component marks (this tenant keeps the split only in components).
-    for base, comp_col in (('internal_marks', 'internal_marks_comp'),
-                           ('external_marks', 'external_marks_comp')):
-        exam[base] = pd.to_numeric(exam[base], errors='coerce').fillna(exam[comp_col])
-    exam = exam.drop(columns=['internal_marks_comp', 'external_marks_comp'], errors='ignore')
-
-    # cgpa / sgpa (student-level for the requested terms)
-    exam = exam.merge(fetch_cgpa_sgpa(conn, term_ids), on='student_ukid', how='left')
-
-    # columns the report references but that we don't source directly
-    exam['max_internal_marks'] = np.nan
-    exam['max_external_marks'] = np.nan
-
-    numeric_cols = ['total', 'grade_point', 'course_credits', 'earned_credit', 'unit_point',
-                    'final_exam_moderation_marks', 'internal_moderation_marks',
-                    'external_moderation_marks', 'internal_revaluation_marks',
-                    'external_revaluation_marks', 'cgpa', 'sgpa',
-                    'term_start_year', 'term_sequence']
-    for col in numeric_cols:
-        if col in exam.columns:
-            exam[col] = pd.to_numeric(exam[col], errors='coerce')
-    return exam
+def load_user_details(csv_path):
+    df = _read_csv(csv_path, USER_COLUMNS, 'User details')
+    df = df.dropna(subset=['ukid'])
+    df['ukid'] = pd.to_numeric(df['ukid'], errors='coerce').astype('Int64')
+    return df[USER_COLUMNS].drop_duplicates(subset=['ukid'])
 
 
-def fetch_user_data(conn, student_ukids):
-    """Student master details keyed by ukid (join key for the exam data)."""
-    if not student_ukids:
-        return pd.DataFrame()
-    ids = ','.join(str(int(s)) for s in student_ukids)
-    q = f"""
-    SELECT
-        ua.ukid AS ukid,
-        COALESCE(ua.registration_id, sp.application_number) AS registration_id,
-        sp.application_number AS application_number,
-        sp.year_of_joining AS year_of_joining,
-        p.programme_name AS programme_name,
-        d.department_name AS department_name,
-        NULL AS father_name,
-        NULL AS mother_name,
-        TRIM(CONCAT_WS(' ', ua.f_name, ua.m_name, ua.l_name)) AS student_name,
-        NULL AS current_semester,
-        NULL AS current_year,
-        sp.gender AS gender
-    FROM user_attributes ua
-    LEFT JOIN student_profile sp ON sp.ukid = ua.ukid
-    LEFT JOIN programme p ON p.programme_id = sp.programme_id
-    LEFT JOIN department d ON d.department_id = p.department_id
-    WHERE ua.ukid IN ({ids})
-    """
-    return _run_df(conn, q)
+def load_tr_data(exam_csv, user_csv):
+    """Join exam details with student details into the frame the report expects."""
+    exam = load_exam_details(exam_csv)
+    users = load_user_details(user_csv)
+    data = pd.merge(exam, users, left_on='student_ukid', right_on='ukid', how='inner')
+    unmatched = exam.loc[~exam['student_ukid'].isin(users['ukid']), 'student_ukid'].nunique()
+    if unmatched:
+        print(f'Warning: {unmatched} student(s) in exam details have no row in user details '
+              f'and are left out of the report.')
+    if data.empty:
+        raise SystemExit('No exam rows matched a student in the user details CSV.')
+    return data
 
 
 def create_course_header(df, frmt):
@@ -367,33 +223,14 @@ if __name__ == '__main__':
         warnings.simplefilter("ignore")
         instance = str(input('Enter complete instance url:\n')) + '.digiicampus.com'
 
-        schema = input('Enter tenant schema (e.g. collpoll_mujbl or mujbl):\n').strip()
-        # Fail fast if the tenant has no credentials configured.
-        try:
-            get_db_config(schema)
-        except KeyError as e:
-            raise SystemExit(f'Error: {e}')
-
         output_folder_name = _sanitize_filename(instance.split('.')[0].upper() + ' TR Reports')
         instance_name = get_instance_name(instance)
         print(instance_name)
 
-        term_input = input('Enter Term ID(s) for TR Generation (comma-separated):')
-        term_ids = [int(x.strip()) for x in term_input.split(',') if x.strip()]
-
-        # Optional: scope to specific programme(s). Leave blank to fetch all.
-        programme_input = input('Enter Programme ID(s) to filter (comma-separated, blank = all):')
-        programme_ids = [int(x.strip()) for x in programme_input.split(',') if x.strip()]
-
-        conn = get_db_connection(schema)
-        try:
-            exam_data = fetch_exam_data(conn, term_ids, programme_ids)
-            if exam_data.empty:
-                raise SystemExit('No exam data found for the given term id(s).')
-            user_data = fetch_user_data(
-                conn, exam_data['student_ukid'].dropna().astype(int).unique().tolist())
-        finally:
-            conn.close()
+        # Data comes from the two CSV exports (already scoped to the term /
+        # programme ids set in the queries).
+        data = load_tr_data(EXAM_DETAILS_CSV, USER_DETAILS_CSV)
+        print(f'Loaded {len(data)} rows for {data["ukid"].nunique()} students')
 
         setting = {
             'basic_details': {
@@ -453,8 +290,7 @@ if __name__ == '__main__':
         # home term present in the fetched data.
         termForReport = 'NA'
 
-        data = pd.merge(exam_data, user_data, left_on='student_ukid', right_on='ukid', how='inner').sort_values(
-            ['ukid', 'course_code', 'term_start_year', 'term_sequence'])
+        data = data.sort_values(['ukid', 'course_code', 'term_start_year', 'term_sequence'])
 
         # create col for course_header to be used for pivot
         data = create_course_header(data, setting['course_header'])
@@ -513,7 +349,7 @@ if __name__ == '__main__':
         final_data = final_data.apply(compare_regular_backlog, axis=1)
 
         # check if directories exist or create
-        downloads_path = "C:\\Users\\suraj\\OneDrive\\Desktop\\TR Report Outputs"
+        downloads_path = OUTPUT_PATH
         if not os.path.exists(downloads_path + "\\" + output_folder_name):
             os.makedirs(downloads_path + "\\" + output_folder_name)
 
