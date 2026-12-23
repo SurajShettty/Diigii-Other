@@ -755,10 +755,20 @@ if __name__ == "__main__":
             weightDF = pd.DataFrame(qweight, columns=newColsWeight)
 
 
-            finalTemp = pd.merge(unique,classStrength, left_on=['term_id', 'faculty_ukid', 'course_id','class_name'], right_on=['term_id', 'faculty_ukid', 'course_id','class_name'], how='left')
-
-            finalTemp.drop(columns=['class_id_x'], inplace=True)
-            finalTemp.rename(columns={'class_id_y': 'class_id'}, inplace=True)
+            # class strength per (faculty, class). Join on class_id, NOT class_name:
+            # a faculty can have two classes with the same batch name in one course
+            # (e.g. two "Semiotics PGDM A" classes), and a name join then adds an
+            # extra row, which shifts every later faculty's counts/ratings by one
+            # (the concat below is positional) and leaves the last faculty blank.
+            strength = classStrength[['faculty_ukid', 'class_id', 'studentPresent']].copy()
+            strength['class_id'] = strength['class_id'].astype(str).str.strip()
+            strength = strength.drop_duplicates(subset=['faculty_ukid', 'class_id'])
+            finalTemp = pd.merge(unique.reset_index(drop=True), strength,
+                                 on=['faculty_ukid', 'class_id'], how='left')
+            if len(finalTemp) != len(unique):
+                raise RuntimeError(f"Class strength join changed the row count for template "
+                                   f"'{template}' ({len(unique)} -> {len(finalTemp)}); "
+                                   f"report rows would be misaligned.")
             finalDataset = pd.concat([finalTemp, pd.DataFrame({'totalResponse': totalResponse}), optionDF, weightDF], axis=1)
             
             # check if output folder exists, if not create it
