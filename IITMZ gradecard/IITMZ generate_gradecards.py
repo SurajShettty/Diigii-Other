@@ -60,11 +60,11 @@ from reportlab.platypus import (
 # ===========================================================================
 # CONFIG -- edit these paths, then just run:  python generate_gradecards.py
 # ===========================================================================
-CSV_PATH = r"C:\Users\suraj\Downloads\iitmz transcript 18062026 (1).csv"
+CSV_PATH = r"C:\Users\suraj\Downloads\sqllab_untitled_query_1_20261224T124344.csv"
 OUT_DIR = r"C:\Users\suraj\OneDrive\Desktop\IITMZ"
 LOGO_PATH = r"C:\Users\suraj\Downloads\iitmz.png"  # set to None if no logo
 # Reference/legend image added as page 2 of every PDF (placed at native size).
-PAGE2_PATH = r"C:\Users\suraj\OneDrive\Desktop\MCA Sem 3 Assignments\IITM Grade Card.pdf"  # set to None to skip
+PAGE2_PATH = r"C:\Users\suraj\Downloads\Diigii-Other\IITMZ gradecard\IITM Grade Cardd.pdf"  # set to None to skip
 
 # ---------------------------------------------------------------------------
 # Styles
