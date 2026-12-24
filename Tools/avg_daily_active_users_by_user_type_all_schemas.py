@@ -1,10 +1,10 @@
 """
-Monthly Active Users by User Type - run across every schema on one MySQL server
+Average Daily Active Users per month, by User Type - run across every schema on one MySQL server
 and save all results in a single Excel sheet with college_id / college_url /
 college_name columns.
 
 Fill in DB_CONFIG below, then run:
-    python mau_by_user_type_all_schemas.py
+    python avg_daily_active_users_by_user_type_all_schemas.py
 """
 
 from __future__ import annotations
@@ -36,23 +36,22 @@ SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys"}
 
 QUERY = """
 SELECT
-    DATE_FORMAT(ld.timestamp, '%b %Y')                                              AS `month`,
-    COUNT(DISTINCT CASE WHEN ua.user_type = 'student'             THEN ld.ukid END) AS student_users,
-    COUNT(DISTINCT CASE WHEN ua.user_type = 'faculty'             THEN ld.ukid END) AS faculty_users,
-    COUNT(DISTINCT CASE WHEN ua.user_type = 'administrator'       THEN ld.ukid END) AS administrator_users,
-    COUNT(DISTINCT CASE WHEN ua.user_type = 'prospective_student' THEN ld.ukid END) AS prospective_student_users,
-    COUNT(DISTINCT CASE WHEN ua.user_type IS NULL
-                          OR ua.user_type NOT IN ('student', 'faculty', 'administrator', 'prospective_student')
-                        THEN ld.ukid END)                                           AS other_users,
-    COUNT(DISTINCT ld.ukid)                                                         AS total_active_users
-FROM login_details ld
-LEFT JOIN user_attributes ua ON ua.ukid = ld.ukid
-WHERE ld.success = 1
-GROUP BY DATE_FORMAT(ld.timestamp, '%Y-%m'), DATE_FORMAT(ld.timestamp, '%b %Y')
-ORDER BY DATE_FORMAT(ld.timestamp, '%Y-%m')
+    YEAR(logged_date)                              AS `year`,
+    MONTH(logged_date)                             AS `month_no`,
+    DATE_FORMAT(MIN(logged_date), '%b %Y')         AS `month`,
+    COUNT(*)                                       AS days_logged,
+    ROUND(AVG(student_user_count))              AS avg_student_users,
+    ROUND(AVG(faculty_user_count))              AS avg_faculty_users,
+    ROUND(AVG(staff_user_count))                AS avg_staff_users,
+    ROUND(AVG(alumni_user_count))               AS avg_alumni_users,
+    ROUND(AVG(prospective_student_user_count))  AS avg_prospective_student_users,
+    ROUND(AVG(parent_user_count))               AS avg_parent_users
+FROM active_users_log
+GROUP BY YEAR(logged_date), MONTH(logged_date)
+ORDER BY YEAR(logged_date), MONTH(logged_date)
 """
 
-REQUIRED_TABLES = ("login_details", "user_attributes")
+REQUIRED_TABLES = ("active_users_log",)
 # Output column -> column in each schema's `college` table.
 COLLEGE_COLUMNS = {
     "college_id": "college_id",
@@ -76,7 +75,7 @@ def list_schemas() -> tuple[list[str], dict[str, str]]:
         cur = conn.cursor()
         cur.execute(
             "SELECT table_schema, table_name FROM information_schema.tables "
-            "WHERE table_name IN (%s, %s, 'college')", REQUIRED_TABLES
+            "WHERE table_name IN (%s, 'college')", REQUIRED_TABLES
         )
         tables: dict[str, set[str]] = {}
         for schema, table in cur.fetchall():
@@ -179,11 +178,11 @@ def main():
     log_df = pd.DataFrame(log).sort_values("schema")
 
     OUTPUT_DIR.mkdir(exist_ok=True)
-    out_path = OUTPUT_DIR / f"monthly_active_users_all_schemas_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    out_path = OUTPUT_DIR / f"avg_daily_active_users_all_schemas_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out_path, engine="openpyxl") as writer:
-        result.to_excel(writer, sheet_name="Monthly Active Users", index=False)
+        result.to_excel(writer, sheet_name="Avg Daily Active Users", index=False)
         log_df.to_excel(writer, sheet_name="Run Log", index=False)
-        style_sheet(writer.sheets["Monthly Active Users"])
+        style_sheet(writer.sheets["Avg Daily Active Users"])
         style_sheet(writer.sheets["Run Log"], "C00000" if failures else "1F4E78")
 
     print(f"\nOK: {len(frames)} | Failed: {len(failures)} | Skipped: {len(skipped)} | Rows: {len(result)}")
