@@ -32,8 +32,8 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 # Set these to the exported query results (.xlsx / .xls / .csv) before running.
-EXAM_DATA_PATH = r"C:\Users\suraj\Downloads\29_exam.csv"        # Query 1 — one row per student per course
-STUDENT_DETAILS_PATH = r"C:\Users\suraj\Downloads\29_user.csv"  # Query 2 — one row per student
+EXAM_DATA_PATH = r"C:\Users\suraj\Downloads\30.csv"        # Query 1 — one row per student per course
+STUDENT_DETAILS_PATH = r"C:\Users\suraj\Downloads\sqllab_untitled_query_1_20261225T025744.csv"  # Query 2 — one row per student
 
 EXAM_FILE = 'exam data (Query 1)'
 STUDENT_FILE = 'student details (Query 2)'

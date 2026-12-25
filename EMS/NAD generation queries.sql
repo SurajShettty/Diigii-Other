@@ -3,7 +3,7 @@
 -- for "NAD generation script (Excel input).py"
 --
 -- 1. Find & REPLACE ALL {TERM_IDS} with your term id(s), e.g.  12   or   12,15,18
---    (it appears 5 times in each query)
+--    (it appears 5 times, all in Query 1; Query 2 covers all students)
 -- 2. Run both queries and export each result (with headers) to .xlsx or .csv
 -- 3. Save both files in ONE folder as:
 --        01_exam_data.xlsx        (Query 1)
@@ -148,6 +148,7 @@ GROUP BY eesc.student_ukid, tc.course_name, t.name, tc.id;
 -- Query 2  ->  02_student_details.xlsx
 -- One row per student: name, programme, college, parents, roll no, ABC id,
 -- DOB, caste/religion, specialisations, blood group, PH.
+-- Covers ALL students (anyone with a student_profile) — not term filtered.
 --
 -- Blood group / PH field IDs are tenant-specific — edit them in ONE place,
 -- the "ids" line near the bottom:
@@ -235,11 +236,6 @@ LEFT JOIN (
             'UNIVERSITY_ROLL_NUMBER', 'CERTIFICATE_NAME', 'DATE_OF_BIRTH', 'ACADEMIC_BANK_OF_CREDIT_ID',
             'CASTE', 'RELIGION', 'NATIONALITY', 'PERMANENT_ADDRESS'
         )
-        AND t1.ukid IN (
-            SELECT espe.ukid FROM ems_student_programme_enrollment espe
-            INNER JOIN ems_examination ee ON ee.id = espe.exam_id
-            WHERE ee.term_id IN ({TERM_IDS})
-        )
     GROUP BY t1.ukid
 ) um ON um.ukid = ua.ukid
 LEFT JOIN (
@@ -255,11 +251,6 @@ LEFT JOIN (
     LEFT JOIN specialisation s ON psm.specialisation_id = s.id
     WHERE psm.is_deleted = 0
         AND (s.is_deleted = 0 OR s.is_deleted IS NULL)
-        AND pss.ukid IN (
-            SELECT espe.ukid FROM ems_student_programme_enrollment espe
-            INNER JOIN ems_examination ee ON ee.id = espe.exam_id
-            WHERE ee.term_id IN ({TERM_IDS})
-        )
     GROUP BY pss.ukid
 ) spc ON spc.ukid = ua.ukid
 LEFT JOIN (
@@ -273,15 +264,5 @@ LEFT JOIN (
     LEFT JOIN user_details_master_field_list_item li
         ON CAST(li.id AS CHAR) COLLATE utf8mb4_unicode_ci = v.value AND li.field_id = v.field_id
     WHERE v.value IS NOT NULL
-        AND v.ukid IN (
-            SELECT espe.ukid FROM ems_student_programme_enrollment espe
-            INNER JOIN ems_examination ee ON ee.id = espe.exam_id
-            WHERE ee.term_id IN ({TERM_IDS})
-        )
     GROUP BY v.ukid
-) bp ON bp.ukid = ua.ukid
-WHERE ua.ukid IN (
-    SELECT espe.ukid FROM ems_student_programme_enrollment espe
-    INNER JOIN ems_examination ee ON ee.id = espe.exam_id
-    WHERE ee.term_id IN ({TERM_IDS})
-);
+) bp ON bp.ukid = ua.ukid;
