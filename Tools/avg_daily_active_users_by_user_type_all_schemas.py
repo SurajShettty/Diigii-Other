@@ -1,14 +1,17 @@
 """
-Average Daily Active Users per month, by User Type - run across every schema on one MySQL server
+Average or Maximum Daily Active Users per month, by User Type - run across every schema on one MySQL server
 and save all results in a single Excel sheet with college_id / college_url /
 college_name columns.
 
 Fill in DB_CONFIG below, then run:
-    python avg_daily_active_users_by_user_type_all_schemas.py
+    python avg_daily_active_users_by_user_type_all_schemas.py        (asks avg or max)
+    python avg_daily_active_users_by_user_type_all_schemas.py avg
+    python avg_daily_active_users_by_user_type_all_schemas.py max
 """
 
 from __future__ import annotations
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -34,22 +37,26 @@ CONNECT_TIMEOUT = 20
 OUTPUT_DIR = Path.home() / "Downloads"
 SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys"}
 
+# {func} / {metric} are filled in from METRICS by build_query().
 QUERY = """
 SELECT
     YEAR(logged_date)                              AS `year`,
     MONTH(logged_date)                             AS `month_no`,
     DATE_FORMAT(MIN(logged_date), '%b %Y')         AS `month`,
     COUNT(*)                                       AS days_logged,
-    ROUND(AVG(student_user_count))              AS avg_student_users,
-    ROUND(AVG(faculty_user_count))              AS avg_faculty_users,
-    ROUND(AVG(staff_user_count))                AS avg_staff_users,
-    ROUND(AVG(alumni_user_count))               AS avg_alumni_users,
-    ROUND(AVG(prospective_student_user_count))  AS avg_prospective_student_users,
-    ROUND(AVG(parent_user_count))               AS avg_parent_users
+    ROUND({func}(student_user_count))              AS {metric}_student_users,
+    ROUND({func}(faculty_user_count))              AS {metric}_faculty_users,
+    ROUND({func}(staff_user_count))                AS {metric}_staff_users,
+    ROUND({func}(alumni_user_count))               AS {metric}_alumni_users,
+    ROUND({func}(prospective_student_user_count))  AS {metric}_prospective_student_users,
+    ROUND({func}(parent_user_count))               AS {metric}_parent_users
 FROM active_users_log
 GROUP BY YEAR(logged_date), MONTH(logged_date)
 ORDER BY YEAR(logged_date), MONTH(logged_date)
 """
+
+# Choice -> (SQL function, label used in the sheet name).
+METRICS = {"avg": ("AVG", "Avg"), "max": ("MAX", "Max")}
 
 REQUIRED_TABLES = ("active_users_log",)
 # Output column -> column in each schema's `college` table.
@@ -59,6 +66,25 @@ COLLEGE_COLUMNS = {
     "college_name": "college_name",
 }
 # -----------------------------------------------------------------------------
+
+
+def choose_metric() -> str:
+    """Metric from the command line, or ask for it (Enter = avg)."""
+    parser = argparse.ArgumentParser(description="Daily active users per month, by user type.")
+    parser.add_argument("metric", nargs="?", type=str.lower, choices=list(METRICS),
+                        help="monthly average or maximum of the daily counts")
+    metric = parser.parse_args().metric
+    while metric is None:
+        answer = input("Metric - avg or max [avg]: ").strip().lower() or "avg"
+        if answer in METRICS:
+            metric = answer
+        else:
+            print("Please enter 'avg' or 'max'.")
+    return metric
+
+
+def build_query(metric: str) -> str:
+    return QUERY.format(func=METRICS[metric][0], metric=metric)
 
 
 def connect(database: str | None = None):
@@ -118,12 +144,12 @@ def college_info(cur, schema: str) -> dict[str, str]:
     return info
 
 
-def run_on_schema(schema: str) -> pd.DataFrame:
+def run_on_schema(schema: str, query: str) -> pd.DataFrame:
     conn = connect(schema)
     try:
         cur = conn.cursor()
         info = college_info(cur, schema)
-        cur.execute(QUERY)
+        cur.execute(query)
         df = pd.DataFrame(cur.fetchall(), columns=cur.column_names)
         cur.close()
     finally:
@@ -152,13 +178,17 @@ def style_sheet(ws, fill_hex: str = "1F4E78"):
 
 
 def main():
+    metric = choose_metric()
+    query = build_query(metric)
+    sheet_name = f"{METRICS[metric][1]} Daily Active Users"
+
     schemas, skipped = list_schemas()
-    print(f"Running on {len(schemas)} schemas ({len(skipped)} skipped)...\n")
+    print(f"Running {metric} on {len(schemas)} schemas ({len(skipped)} skipped)...\n")
 
     frames: dict[str, pd.DataFrame] = {}
     failures: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {pool.submit(run_on_schema, s): s for s in schemas}
+        futures = {pool.submit(run_on_schema, s, query): s for s in schemas}
         for i, fut in enumerate(as_completed(futures), 1):
             s = futures[fut]
             try:
@@ -178,11 +208,11 @@ def main():
     log_df = pd.DataFrame(log).sort_values("schema")
 
     OUTPUT_DIR.mkdir(exist_ok=True)
-    out_path = OUTPUT_DIR / f"avg_daily_active_users_all_schemas_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    out_path = OUTPUT_DIR / f"{metric}_daily_active_users_all_schemas_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     with pd.ExcelWriter(out_path, engine="openpyxl") as writer:
-        result.to_excel(writer, sheet_name="Avg Daily Active Users", index=False)
+        result.to_excel(writer, sheet_name=sheet_name, index=False)
         log_df.to_excel(writer, sheet_name="Run Log", index=False)
-        style_sheet(writer.sheets["Avg Daily Active Users"])
+        style_sheet(writer.sheets[sheet_name])
         style_sheet(writer.sheets["Run Log"], "C00000" if failures else "1F4E78")
 
     print(f"\nOK: {len(frames)} | Failed: {len(failures)} | Skipped: {len(skipped)} | Rows: {len(result)}")
